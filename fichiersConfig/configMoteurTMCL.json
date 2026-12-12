@@ -201,7 +201,7 @@
         "ref6Pos": 0,
         "rightSwitchEnable": false,
         "stepResolution": 7,
-        "stepmotor": 1000.0,
+        "stepmotor": 1330,
         "velocityFast": 10000000,
         "velocitySlow": 1000,
         "version": "1.0"
