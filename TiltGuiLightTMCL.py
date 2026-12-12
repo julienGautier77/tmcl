@@ -102,11 +102,13 @@ class TILTMOTORGUI(QWidget):
 
         self.threadLat = PositionThread(mot=self.MOT[0])  # thread pour afficher position Lat
         self.threadLat.POS.connect(self.PositionLat)
+        self.threadLat.LOST.connect(lambda: self.showLost(self.position_Lat))
 
         time.sleep(0.1)
 
         self.threadVert = PositionThread(mot=self.MOT[1])  # thread pour afficher position Vert
         self.threadVert.POS.connect(self.PositionVert)
+        self.threadVert.LOST.connect(lambda: self.showLost(self.position_Vert))
 
         self.latWidget = None
         self.vertWidget = None
@@ -436,6 +438,13 @@ class TILTMOTORGUI(QWidget):
         self.position_Vert.setText(str(round(a, 2)))
         self.position_Vert.setStyleSheet('font: bold 6pt;color:white')
 
+    def showLost(self, label):
+        '''
+        le rack ne repond plus : ne pas laisser affichee une position perimee
+        '''
+        label.setText('perdu')
+        label.setStyleSheet('font: bold 6pt;color:red')
+
     def fini(self):
         '''
         a la fermeture de la fenetre on arrete le thread secondaire
@@ -459,6 +468,7 @@ class PositionThread(QtCore.QThread):
     '''
     import time
     POS = QtCore.pyqtSignal(float)  # signal of the second thread to main thread to display motors position
+    LOST = QtCore.pyqtSignal()  # le rack ne repond plus
 
     def __init__(self, parent=None, mot='',):
         super(PositionThread, self).__init__(parent)
@@ -471,11 +481,15 @@ class PositionThread(QtCore.QThread):
             if self.stop is True:
                 break
             else:
-                Posi = self.MOT.position()
+                Posi = self.MOT.readPosition()
                 time.sleep(0.1)
                 try:
-                    self.POS.emit(Posi)
-                    time.sleep(0.01)
+                    if Posi is None:
+                        self.LOST.emit()
+                        time.sleep(0.5)
+                    else:
+                        self.POS.emit(Posi)
+                        time.sleep(0.01)
                 except Exception as e:
                     print('error emit', e)
 
@@ -484,7 +498,7 @@ class PositionThread(QtCore.QThread):
 
     def stopThread(self):
         self.stop = True
-        time.sleep(0.01)
+        self.wait()
 
 
 if __name__ == '__main__':

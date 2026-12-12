@@ -26,6 +26,8 @@ import moteurTMCL
 
 __version__=__init__.__version__
 
+moteurTMCL.installErrorHandler() # rack déconnecté : message au lieu d'arrêter le programme
+
 
 
 class ONEMOTORGUI(QWidget) :
@@ -74,11 +76,11 @@ class ONEMOTORGUI(QWidget) :
         self.butNegHard=False # switch matériel gauche déclenché
         self.butPosHard=False # switch matériel droit déclenché
         for zi in range (0,1): #  list configuration et motor
-            self.configMotName[zi]=self.configPath+'configMoteurTMCL.json'
             import moteurTMCL as TMCL
             self.motorType[zi]=TMCL
             self.MOT[zi]=self.motorType[zi].MOTORTMCL(self.motor[zi])
-            self.conf[zi]=jsonSettings.openConfig(self.configMotName[zi]) # fichier config motor (json)
+            self.conf[zi]=self.motorType[zi].openMotorConfig() # config motor (Raspberry Pi ou fichier json)
+            self.configMotName[zi]=self.conf[zi].source(self.rackId)
 
         self.stepmotor=[0,0,0]
         self.butePos=[0,0,0]
@@ -98,6 +100,8 @@ class ONEMOTORGUI(QWidget) :
         
         self.thread=PositionThread(self,mot=self.MOT[0],motorType=self.motorType[0]) # thread for displaying position
         self.thread.POS.connect(self.Position)
+        self.thread.LOST.connect(self.showLost)
+        self.connectionLost=False # le rack ne répond plus
 
         
         
@@ -142,6 +146,8 @@ class ONEMOTORGUI(QWidget) :
         et l'état des switchs de fin de course activés (GAP axis param 10/11)
         N'affiche quelque chose dans self.enPosition que si l'alim est coupée
         '''
+        if self.connectionLost:
+            return
         try:
             volt=self.MOT[0].getSupplyVoltage()
         except Exception as e:
@@ -358,7 +364,7 @@ class ONEMOTORGUI(QWidget) :
         iii=1
         for saveNameButton in self.posText: # reference name
             nbRef=str(iii)
-            saveNameButton.textChanged.connect(self.savName)
+            saveNameButton.editingFinished.connect(self.savName)
             saveNameButton.setText(str(self.conf[0].value(self.motor[0]+"/ref"+nbRef+"Name"))) # print  ref name
             iii+=1        
         for posButton in self.POS: # button GO
@@ -544,6 +550,9 @@ class ONEMOTORGUI(QWidget) :
         ''' 
         Position  display with the second thread
         '''
+        if self.connectionLost:
+            self.connectionLost=False
+            self.addLog("Connexion", "Rack reconnecté : vérifiez la position (remise à 0 si la carte a été éteinte)")
         a=float(Posi)
         b=a # value in step
         a=a/self.unitChange # value with unit changed
@@ -564,6 +573,18 @@ class ONEMOTORGUI(QWidget) :
                 positionConnue=1
         if positionConnue==0:
             self.enPosition.setText('?' )
+
+    def showLost(self):
+        '''
+        le rack ne repond plus : ne pas laisser affichee une position perimee
+        '''
+        if not self.connectionLost:
+            self.connectionLost=True
+            self.addLog("ERROR", "Connexion perdue avec le rack")
+        self.position.setText('----')
+        self.position.setStyleSheet('font: bold 40pt;color:red')
+        self.enPosition.setText('CONNEXION PERDUE')
+        self.enPosition.setStyleSheet('font: bold 15pt; color: red')
 
     def take (self) :
         ''' 
@@ -754,6 +775,7 @@ class PositionThread(QtCore.QThread):
     '''
     import time #?
     POS=QtCore.pyqtSignal(float) # signal of the second thread to main thread  to display motors position
+    LOST=QtCore.pyqtSignal() # le rack ne repond plus
     def __init__(self,parent=None,mot='',motorType=''):
         super(PositionThread,self).__init__(parent)
         self.MOT=mot
@@ -765,11 +787,17 @@ class PositionThread(QtCore.QThread):
             if self.stop==True:
                 break
             else:
-                Posi=(self.MOT.position())
-                time.sleep(0.5)
+                Posi=self.MOT.readPosition()
+                for _ in range(10): # 0.5 s, interrompu si on ferme la fenetre
+                    if self.stop==True:
+                        break
+                    time.sleep(0.05)
 
                 try :
-                    self.POS.emit(Posi)
+                    if Posi is None:
+                        self.LOST.emit()
+                    else:
+                        self.POS.emit(Posi)
 
                     time.sleep(0.1)
 
@@ -780,9 +808,9 @@ class PositionThread(QtCore.QThread):
         self.stop=False   
                         
     def stopThread(self):
+        # pas de terminate() : tuer un thread Python fait planter le programme plus tard
         self.stop=True
-        time.sleep(0.1)
-        self.terminate()
+        self.wait()
 
 
 class LogWindow(QDialog):
@@ -956,25 +984,25 @@ class ConfigMotorWidget(QWidget):
         numMoteur = self.parent.conf[0].value(self.parent.motor[0]+"/numMoteur", "?")
         rack = self.parent.conf[0].value(self.parent.motor[0]+"/rack", "?")
         rackAddress = moteurTMCL.getRackAddress(rack) if rack != "?" else "?"
-        self.axisLabel = QLabel(f"Type: TMCL - Axe: {numMoteur} - Rack: {rack} ({rackAddress}) - Fichier: {os.path.basename(self.parent.configMotName[0])}")
+        self.axisLabel = QLabel(f"Type: TMCL - Axe: {numMoteur} - Rack: {rack} ({rackAddress}) - Config: {self.parent.configMotName[0]}")
         infoLayout.addWidget(self.axisLabel)
         infoGroup.setLayout(infoLayout)
         mainLayout.addWidget(infoGroup)
 
-        stepGroup = QGroupBox("Step Value")
+        stepGroup = QGroupBox("Calibration")
         stepGroup.setStyleSheet(groupStyle)
         stepLayout = QVBoxLayout()
-        stepHelpLabel = QLabel("1 step = ? microns")
+        stepHelpLabel = QLabel("Nombre de pas pour 1 µm (ou pour 1° en rotation)")
         stepHelpLabel.setStyleSheet("color: #888; font-size: 9pt;")
         stepLayout.addWidget(stepHelpLabel)
         stepInputLayout = QHBoxLayout()
-        stepLabel = QLabel("Step (µm):")
+        stepLabel = QLabel("Pas/µm :")
         stepLabel.setMinimumWidth(100)
         self.stepSpinBox = QDoubleSpinBox()
         self.stepSpinBox.setDecimals(6)
-        self.stepSpinBox.setRange(0.000001, 1000.0)
+        self.stepSpinBox.setRange(0.000001, 1000000)
         self.stepSpinBox.setValue(1.0)
-        self.stepSpinBox.setSuffix(" µm")
+        self.stepSpinBox.setSuffix(" pas/µm")
         self.stepSpinBox.setMinimumWidth(150)
         stepInputLayout.addWidget(stepLabel)
         stepInputLayout.addWidget(self.stepSpinBox)
@@ -1104,7 +1132,7 @@ class ConfigMotorWidget(QWidget):
                 conf0.setValue(motor0+"/stepmotor", new_step)
                 conf0.setValue(motor0+"/buteePos", new_but_pos)
                 conf0.setValue(motor0+"/buteeneg", new_but_neg)
-                conf0.sync()
+                conf0.save()
 
                 self.parent.name[0] = new_name
                 self.parent.nom.setText(new_name)
@@ -1116,7 +1144,7 @@ class ConfigMotorWidget(QWidget):
                 self.parent.unit()
 
                 self.parent.addLog("Config",
-                    f"⚙️ Sauvegardé - Nom: {new_name}, Step: {new_step:.6f} µm, Butées: [{new_but_neg}, {new_but_pos}]")
+                    f"⚙️ Sauvegardé - Nom: {new_name}, Pas/µm: {new_step:.6f}, Butées: [{new_but_neg}, {new_but_pos}]")
 
                 QMessageBox.information(self, "Succès", "✅ Configuration sauvegardée!")
                 self.close()
@@ -1302,7 +1330,7 @@ class MotorParamsWidget(QWidget):
         calibGroup = QGroupBox("Calibration")
         calibGroup.setStyleSheet(groupStyle)
         calibLayout = QHBoxLayout()
-        stepmotorLabel = QLabel("Step motor :")
+        stepmotorLabel = QLabel("Pas/µm (ou pas/°) :")
         stepmotorLabel.setMinimumWidth(140)
         self.stepmotorSpinBox = QDoubleSpinBox()
         self.stepmotorSpinBox.setDecimals(6)
@@ -1473,7 +1501,7 @@ class MotorParamsWidget(QWidget):
                 conf0.setValue(motor0+"/stepmotor", new_stepmotor)
                 conf0.setValue(motor0+"/rightSwitchEnable", new_rightEnable)
                 conf0.setValue(motor0+"/leftSwitchEnable", new_leftEnable)
-                conf0.sync()
+                conf0.save()
 
                 MOT = self.parent.MOT[0]
                 MOT.setCurrent(new_cmax)

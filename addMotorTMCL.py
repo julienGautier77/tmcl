@@ -22,22 +22,47 @@ from PyQt6.QtWidgets import (
 
 import qdarkstyle
 import jsonSettings
+import moteurTMCL
 
-try:
-    import serial.tools.list_ports
-    HAS_SERIAL_TOOLS = True
-except Exception:
-    HAS_SERIAL_TOOLS = False
+
+# paramètres définis par le type de moteur (motorPresetsTMCL.json)
+PRESET_KEYS = ("Cmax", "Cstandby", "Vmax", "AccMax", "PulseDiv", "RampDiv", "stepResolution", "stepmotor")
+
+
+def createMotor(confMotors, presets, rack, axis, typeName, displayName):
+    """
+    Crée (ou écrase) l'entrée "<rack>_axe<N>" avec les valeurs du type choisi.
+    Rien n'est écrit avant le prochain confMotors.save().
+    """
+    key = f"{rack}_axe{axis}"
+    for k in PRESET_KEYS:
+        confMotors.setValue(key+"/"+k, presets.value(typeName+"/"+k))
+    confMotors.setValue(key+"/Name", displayName)
+    confMotors.setValue(key+"/numMoteur", axis)
+    confMotors.setValue(key+"/rack", rack)
+    confMotors.setValue(key+"/moteurType", "TMCL")
+    confMotors.setValue(key+"/version", "1.0")
+    confMotors.setValue(key+"/alimSeuil", 200)
+    confMotors.setValue(key+"/rightSwitchEnable", False)
+    confMotors.setValue(key+"/leftSwitchEnable", False)
+    confMotors.setValue(key+"/buteePos", 500000000000000)
+    confMotors.setValue(key+"/buteeneg", -50000000000000)
+    confMotors.setValue(key+"/date", time.strftime("%A %d %B %Y %H:%M:%S"))
+    for i in range(1, 7):
+        confMotors.setValue(f"{key}/ref{i}Name", f"ref{i}")
+        confMotors.setValue(f"{key}/ref{i}Pos", 0)
+    return key
 
 
 class ADDRACKDIALOG(QDialog):
-    """Petite fenêtre pour définir un nouveau rack (nom + adresse)"""
+    """Petite fenêtre pour définir un nouveau rack (nom + adresse), ou modifier celui donné par rack"""
 
-    def __init__(self, racks, parent=None):
+    def __init__(self, racks, parent=None, rack=None):
         super(ADDRACKDIALOG, self).__init__(parent)
         self.racks = racks
+        self.rack = rack
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
-        self.setWindowTitle("Nouveau rack")
+        self.setWindowTitle("Nouveau rack" if rack is None else f"Modifier {rack}")
         self.setMinimumWidth(380)
 
         mainLayout = QVBoxLayout()
@@ -50,7 +75,7 @@ class ADDRACKDIALOG(QDialog):
         addressLayout = QHBoxLayout()
         self.addressCombo = QComboBox()
         self.addressCombo.setEditable(True)
-        self.addressCombo.setPlaceholderText("/dev/ttyACM0 ou socket://IP:4000")
+        self.addressCombo.setPlaceholderText("/dev/ttyACM0, COM3 ou socket://IP:4000")
         self.refreshButton = QPushButton("🔄")
         self.refreshButton.setMaximumWidth(40)
         self.refreshButton.clicked.connect(self.refreshPorts)
@@ -67,7 +92,7 @@ class ADDRACKDIALOG(QDialog):
         buttonLayout = QHBoxLayout()
         self.cancelButton = QPushButton("❌ Annuler")
         self.cancelButton.clicked.connect(self.reject)
-        self.okButton = QPushButton("✅ Créer")
+        self.okButton = QPushButton("✅ Créer" if self.rack is None else "✅ Modifier")
         self.okButton.clicked.connect(self.createRack)
         buttonLayout.addWidget(self.cancelButton)
         buttonLayout.addWidget(self.okButton)
@@ -75,16 +100,20 @@ class ADDRACKDIALOG(QDialog):
 
         self.setLayout(mainLayout)
         self.refreshPorts()
+        if rack is not None:
+            self.nameEdit.setText(rack)
+            self.nameEdit.setEnabled(False)  # les axes sont enregistrés sous ce nom
+            self.addressCombo.setCurrentText(str(racks.value(rack+"/address", "")))
+            self.descEdit.setText(str(racks.value(rack+"/description", "")))
 
     def refreshPorts(self):
         current = self.addressCombo.currentText()
         self.addressCombo.clear()
         ports = []
-        if HAS_SERIAL_TOOLS:
-            try:
-                ports = [pi.device for pi in serial.tools.list_ports.comports()]
-            except Exception:
-                ports = []
+        try:
+            ports = [port for port, description in moteurTMCL.usbPorts()]
+        except Exception:
+            ports = []
         self.addressCombo.addItems(ports)
         if current:
             self.addressCombo.setCurrentText(current)
@@ -98,7 +127,7 @@ class ADDRACKDIALOG(QDialog):
         if not address:
             QMessageBox.warning(self, "Erreur", "Veuillez saisir une adresse (port ou socket://IP:port).")
             return
-        if name in self.racks.childGroups():
+        if self.rack is None and name in self.racks.childGroups():
             QMessageBox.warning(self, "Erreur", f"Un rack nommé '{name}' existe déjà.")
             return
         self.racks.setValue(name+"/address", address)
@@ -118,9 +147,9 @@ class ADDMOTORWIDGET(QWidget):
 
         p = pathlib.Path(__file__)
         self.configPath = str(p.parent / "fichiersConfig") + os.sep
-        self.confMotors = jsonSettings.openConfig(self.configPath+'configMoteurTMCL.json')
         self.presets = jsonSettings.openConfig(self.configPath+'motorPresetsTMCL.json')
         self.racks = jsonSettings.openConfig(self.configPath+'racksTMCL.json')
+        self.confMotors = moteurTMCL.openMotorConfig(self.racks)
         self.presetNames = sorted(self.presets.childGroups())
 
         self.setup()
@@ -200,8 +229,7 @@ class ADDMOTORWIDGET(QWidget):
         if name not in self.presetNames:
             self.infoLabel.setText("")
             return
-        vals = {k: self.presets.value(name+"/"+k) for k in
-                ("Cmax", "Cstandby", "Vmax", "AccMax", "PulseDiv", "RampDiv", "stepResolution", "stepmotor")}
+        vals = {k: self.presets.value(name+"/"+k) for k in PRESET_KEYS}
         self.infoLabel.setText(
             f"Cmax:{vals['Cmax']} Cstandby:{vals['Cstandby']} Vmax:{vals['Vmax']} "
             f"AccMax:{vals['AccMax']} PulseDiv:{vals['PulseDiv']} RampDiv:{vals['RampDiv']} "
@@ -227,7 +255,13 @@ class ADDMOTORWIDGET(QWidget):
         axisId = f"axe{axis}"
         key = f"{rack}_{axisId}"
 
-        if key in self.confMotors.childGroups():
+        self.confMotors.reload()
+        try:
+            current = self.confMotors.group(key)
+        except OSError as e:
+            QMessageBox.critical(self, "Erreur", f"Configuration illisible :\n{e}")
+            return
+        if current is not None:
             reply = QMessageBox.question(
                 self, "Axe déjà configuré",
                 f"L'axe {axis} du rack '{rack}' est déjà configuré (nom actuel : "
@@ -238,25 +272,12 @@ class ADDMOTORWIDGET(QWidget):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-        for k in ("Cmax", "Cstandby", "Vmax", "AccMax", "PulseDiv", "RampDiv", "stepResolution", "stepmotor"):
-            self.confMotors.setValue(key+"/"+k, self.presets.value(typeName+"/"+k))
-
-        self.confMotors.setValue(key+"/Name", displayName)
-        self.confMotors.setValue(key+"/numMoteur", axis)
-        self.confMotors.setValue(key+"/rack", rack)
-        self.confMotors.setValue(key+"/moteurType", "TMCL")
-        self.confMotors.setValue(key+"/version", "1.0")
-        self.confMotors.setValue(key+"/alimSeuil", 200)
-        self.confMotors.setValue(key+"/rightSwitchEnable", False)
-        self.confMotors.setValue(key+"/leftSwitchEnable", False)
-        self.confMotors.setValue(key+"/buteePos", 500000000000000)
-        self.confMotors.setValue(key+"/buteeneg", -50000000000000)
-        self.confMotors.setValue(key+"/date", time.strftime("%A %d %B %Y %H:%M:%S"))
-        for i in range(1, 7):
-            self.confMotors.setValue(f"{key}/ref{i}Name", f"ref{i}")
-            self.confMotors.setValue(f"{key}/ref{i}Pos", 0)
-
-        self.confMotors.sync()
+        createMotor(self.confMotors, self.presets, rack, axis, typeName, displayName)
+        try:
+            self.confMotors.save()
+        except OSError as e:
+            QMessageBox.critical(self, "Erreur", f"Enregistrement impossible :\n{e}")
+            return
 
         QMessageBox.information(self, "Succès", f"✅ Moteur '{displayName}' ajouté ({key}, type {typeName}) !")
         self.nameEdit.clear()

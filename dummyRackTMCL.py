@@ -125,6 +125,9 @@ class DummyRack():
     def close(self):
         self.is_open = False
 
+    def reset_input_buffer(self):
+        self.reply = b''
+
     def write(self, cmd):
         """
         Reçoit une trame : adresse, instruction, type, moteur/banque, valeur (4 octets), checksum

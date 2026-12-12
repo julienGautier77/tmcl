@@ -10,6 +10,8 @@ python 3.X pyQT5
 
 #%% Imports
 import serial
+import serial.tools.list_ports
+from serial.urlhandler import protocol_socket
 from PyQt6.QtWidgets import QMessageBox
 
 from PyQt6 import QtCore
@@ -17,8 +19,10 @@ import time
 import atexit
 import os
 import sys
+import pathlib
 import jsonSettings
 import dummyRackTMCL
+import remoteSettings
 
 #%% mode simulation sans rack : option --dummy ou variable d'environnement TMCL_DUMMY=1
 DUMMY='--dummy' in sys.argv or os.environ.get('TMCL_DUMMY')=='1'
@@ -28,8 +32,17 @@ DUMMY='--dummy' in sys.argv or os.environ.get('TMCL_DUMMY')=='1'
 #%% chaque rack a une seule adresse, définie une fois dans racksTMCL.json :
 #%% port local : '/dev/ttyACM0' ; port distant (RaspberryPi + ser2net/socat) : 'socket://IP:port')
 
-confTMCL=jsonSettings.openConfig('fichiersConfig/configMoteurTMCL.json') # motor configuration files
-racksTMCL=jsonSettings.openConfig('fichiersConfig/racksTMCL.json') # rack -> adresse (IP ou port USB)
+configPath=str(pathlib.Path(__file__).parent/'fichiersConfig')+os.sep # ne dépend pas du dossier de lancement
+racksTMCL=jsonSettings.openConfig(configPath+'racksTMCL.json') # rack -> adresse (IP ou port USB)
+
+def openMotorConfig(racks=racksTMCL, localOnly=False):
+    """
+    Configuration des moteurs : sur le Raspberry Pi du rack s'il en a une, sinon dans
+    configMoteurTMCL.json (toujours le cas en simulation). Voir remoteSettings.py
+    """
+    return remoteSettings.MotorSettings(configPath+'configMoteurTMCL.json', racks, lambda: localOnly or DUMMY)
+
+confTMCL=openMotorConfig() # motor configuration
 
 def getRackAddress(rackId):
     """
@@ -54,48 +67,88 @@ def closeAllPorts():
 
 atexit.register(closeAllPorts)
 
-def connectPort(port):
+class RackError(OSError):
+    """Rack injoignable, déconnecté ou qui ne répond pas : la commande n'a pas été confirmée"""
+
+protocol_socket.POLL_TIMEOUT=2 # attente maximale d'une connexion réseau (5 s par défaut dans pyserial)
+RETRY_DELAY=2 # s entre deux tentatives de reconnexion
+lastFailure={} # port -> heure du dernier échec de connexion
+
+def inMainThread():
+    """True dans le thread de l'interface, qui ne doit pas rester bloqué"""
+    app=QtCore.QCoreApplication.instance()
+    return app is not None and QtCore.QThread.currentThread()==app.thread()
+
+def lockPort(port):
     """
-    ouverture (ou réouverture) du port d'un moteur : chemin série local ('/dev/ttyACM0')
-    ou url socket série distante ('socket://IP:port', ex. RaspberryPi + ser2net/socat)
+    Réserve le port (une seule commande à la fois) et retourne son QMutex, à libérer ensuite
+    """
+    mutex=portMutex.setdefault(port, QtCore.QMutex())
+    if not mutex.tryLock(4000):
+        raise RackError(f'{port} occupé')
+    return mutex
+
+def openPort(port):
+    """
+    Connexion ouverte du port, (r)ouverte si besoin : chemin série local ('/dev/ttyACM0', 'COM3')
+    ou url socket série distante ('socket://IP:port'). Le port doit être réservé (lockPort).
     """
     mys=serialPorts.get(port)
-    if mys is None:
-        if DUMMY:
-            mys=dummyRackTMCL.DummyRack(port)
-        else:
-            mys=serial.serial_for_url(port, do_not_open=True)
-        serialPorts[port]=mys
+    if mys is not None and mys.is_open:
+        return mys
     try:
+        if mys is None:
+            if DUMMY:
+                mys=dummyRackTMCL.DummyRack(port)
+            else:
+                mys=serial.serial_for_url(port, do_not_open=True)
+            serialPorts[port]=mys
         mys.baudrate=9600
         mys.timeout=1
-        if mys.is_open==False:
-            mys.open()
-        else:
-            mys.close()
-            time.sleep(0.1)
-            mys.open()
-        print ('TMCM connected on port :',port)
+        mys.open()
     except Exception as e:
+        lastFailure[port]=time.monotonic()
         print('TMCM on port',port,'not connected :',e)
-        msg = QMessageBox()
-        msg.setIcon(QMessageBox.Icon.Critical)
-        msg.setText("Error connexion TMCL")
-        msg.setInformativeText(f"Error connexion TMCL port {port} please chek connexion or restart computeur")
-        msg.setWindowTitle("Warning ...")
-        msg.setWindowFlags(QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        msg.exec()
+        raise RackError(f'connexion impossible avec {port}') from e
+    print ('TMCM connected on port :',port)
     return mys
 
-def getConnection(port):
+def connectPort(port):
     """
-    Retourne la connexion série ouverte pour ce port (l'ouvre si besoin)
+    Ouvre la connexion si elle ne l'est pas déjà. RackError en cas d'échec.
+    """
+    mutex=lockPort(port)
+    try:
+        openPort(port)
+    finally:
+        mutex.unlock()
+
+def checkNotLost(port):
+    """
+    Connexion perdue : les threads de position la rétablissent, une tentative toutes les
+    RETRY_DELAY. L'interface n'attend pas, sa commande est refusée tout de suite.
     """
     mys=serialPorts.get(port)
-    if mys is None or mys.is_open==False:
-        mys=connectPort(port)
-    mutex=portMutex.setdefault(port, QtCore.QMutex())
-    return mys, mutex
+    if mys is not None and not mys.is_open:
+        if inMainThread() or time.monotonic()-lastFailure.get(port,-RETRY_DELAY)<RETRY_DELAY:
+            raise RackError(f'connexion perdue avec {port}')
+
+def installErrorHandler():
+    """
+    Une commande refusée (RackError) dans une interface affiche un message au lieu
+    d'arrêter le programme. Les autres erreurs gardent leur comportement habituel.
+    """
+    previous=sys.excepthook
+    def hook(errorType, error, trace):
+        if isinstance(error, RackError):
+            print('Commande non exécutée :',error)
+            if inMainThread():
+                QMessageBox.warning(None, 'Rack TMCL', f'Commande non confirmée par le rack :\n{error}')
+            return
+        previous(errorType, error, trace)
+        if QtCore.QCoreApplication.instance() is not None and (not inMainThread() or QtCore.QThread.currentThread().loopLevel()>0):
+            QtCore.qFatal('') # ce que fait PyQt sans ce gestionnaire
+    sys.excepthook=hook
 
 
 #%% fonction for send and receive data
@@ -105,6 +158,7 @@ def sendCommand(instruction, instr_type, mii, values_list, port):
     'ROR':1, 'ROL':2, 'MST':3, 'MVP':4, 'SAP':5, 'GAP':6,
             'STAP':7, 'RSAP':8, 'SGP':9, 'GGP':10, 'RFS':13, 'SIO':14, 'GIO':15, 'WAIT':27, 'STOP':28,
                 'SCO':30, 'GCO':31, 'CCO':32, 'VER':136, 'RST':255}
+    Retourne la réponse (9 octets), RackError si le rack n'a pas répondu
     """
 
     if len(values_list) > 4:
@@ -119,14 +173,68 @@ def sendCommand(instruction, instr_type, mii, values_list, port):
 
         cmd[8] = sum(cmd[0:8])&0xff
 
-    mys, mutex = getConnection(port)
-    mutex.lock()
-    mys.write(cmd)
-    time.sleep(0.02)
-    out = mys.read(9)
-    time.sleep(0.02)
-    mutex.unlock()
+    checkNotLost(port)
+    mutex=lockPort(port)
+    try:
+        checkNotLost(port) # perdue pendant l'attente
+        mys=openPort(port)
+        try:
+            mys.reset_input_buffer() # une réponse arrivée en retard ne doit pas être prise pour celle-ci
+            mys.write(cmd)
+            time.sleep(0.02)
+            out = mys.read(9)
+            time.sleep(0.02)
+        except Exception as e: # réseau coupé, USB débranché...
+            print('TMCM on port',port,'lost :',e)
+            try:
+                mys.close()
+            except Exception:
+                pass
+            raise RackError(f'connexion perdue avec {port}') from e
+    finally:
+        mutex.unlock() # même si le rack ne répond plus, sinon tout se fige à l'appel suivant
+    # vraie réponse à cette commande, et pas par exemple le message de refus de ser2net
+    if len(out)!=9 or out[3]!=instruction or out[8]!=sum(out[0:8])&0xff:
+        raise RackError(f'le rack ne répond pas ({port})')
     return bytearray(out)
+
+
+def rackResponds(rackId):
+    """
+    True si le rack répond (simple lecture de la tension d'alimentation, rien ne bouge)
+    """
+    port=getRackAddress(rackId)
+    try:
+        connectPort(port)
+        sendCommand(15,8,1,[0],port)
+        return True
+    except RackError as e:
+        print(e)
+    mys=serialPorts.pop(port,None) # ne pas garder le port d'un appareil qui n'est pas un rack
+    if mys is not None:
+        mys.close()
+    return False
+
+def usbPorts():
+    """
+    Ports série USB de ce PC : [(port, description), ...]
+    """
+    return [(p.device, p.description) for p in serial.tools.list_ports.comports() if p.vid is not None]
+
+def useUsb(rackId, port):
+    """
+    Utilise la carte branchée en USB sur ce PC, jusqu'à la fin du programme : racksTMCL.json
+    n'est pas modifié. La configuration reste celle du Raspberry Pi s'il est joignable.
+    """
+    try:
+        remote=confTMCL.remote(rackId)
+    except OSError as e:
+        print(e)
+        remote=None
+    if remote is not None and remote.childGroups():
+        racksTMCL.setValue(rackId+'/configAddress', confTMCL.configAddress(rackId))
+    racksTMCL.setValue(rackId+'/address', port) # pas de sync() : en mémoire seulement
+    confTMCL.reload()
 
 
 def Format(value):
@@ -225,10 +333,29 @@ class MOTORTMCL():
     def __init__(self, mot1='',parent=None):
         #super(MOTORTMCL, self).__init__()
         self.moteurname=mot1
+        confTMCL.reload() # un autre PC a pu modifier la config
         self.numMoteur=int(confTMCL.value(self.moteurname+'/numMoteur'))
         self.rack=confTMCL.value(self.moteurname+'/rack')
         self.port=getRackAddress(self.rack)
+        self.lost=False # connexion perdue, voir readPosition
+        connectPort(self.port)
         ini(motor=self.moteurname)
+
+    def readPosition(self):
+        """
+        Pour les threads d'affichage : position, ou None si le rack ne répond pas.
+        Au retour de la connexion, renvoie les réglages (la carte a pu être éteinte).
+        """
+        try:
+            if self.lost:
+                ini(motor=self.moteurname)
+            pos=self.position()
+            self.lost=False
+            return pos
+        except OSError: # RackError, ou configuration du Raspberry Pi illisible
+            self.lost=True
+            return None
+
     def position(self):
         """
         position du motor"

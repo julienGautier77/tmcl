@@ -21,11 +21,26 @@ class JsonSettings():
 
     def __init__(self, filename):
         self.filename = filename
-        if os.path.exists(filename):
-            with open(filename, 'r', encoding='utf-8') as f:
-                self._data = json.load(f)
+        self._data = self._read()
+        self._changes = []  # changes not written yet : (group, param, value) ; param None = group removed
+
+    def _read(self):
+        if os.path.exists(self.filename):
+            with open(self.filename, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        return {}
+
+    @staticmethod
+    def _apply(data, change):
+        group, param, val = change
+        if param is None:
+            data.pop(group, None)
         else:
-            self._data = {}
+            data.setdefault(group, {})[param] = val
+
+    def _change(self, *change):
+        self._apply(self._data, change)
+        self._changes.append(change)
 
     def value(self, key, defaultValue=None):
         group, _, param = key.partition('/')
@@ -33,15 +48,38 @@ class JsonSettings():
 
     def setValue(self, key, val):
         group, _, param = key.partition('/')
-        self._data.setdefault(group, {})[param] = val
+        self._change(group, param, val)
+
+    def remove(self, group):
+        self._change(group, None, None)
 
     def sync(self):
-        with open(self.filename, 'w', encoding='utf-8') as f:
+        """
+        Write only our own changes : the file is read again first, because another
+        window may have saved other values since we opened it.
+        """
+        data = self._read()
+        for change in self._changes:
+            self._apply(data, change)
+        self._data = data
+        self._changes = []
+        # written beside then renamed : another program never reads a half-written file
+        temporary = f'{self.filename}.{os.getpid()}.tmp'
+        with open(temporary, 'w', encoding='utf-8') as f:
             json.dump(self._data, f, indent=4, ensure_ascii=False, sort_keys=True)
             f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())  # really on disk before replacing the old file (power cut)
+        os.replace(temporary, self.filename)
 
     def childGroups(self):
         return list(self._data.keys())
+
+    def group(self, name):
+        """
+        Copy of all the values of a group, None if it does not exist
+        """
+        return dict(self._data[name]) if name in self._data else None
 
 
 def openConfig(filename):
