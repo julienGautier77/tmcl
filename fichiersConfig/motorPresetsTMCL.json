@@ -1,7 +1,7 @@
 {
     "TRA": {
         "AccMax": 2000,
-        "Cmax": 100,
+        "Cmax": 44,
         "Cstandby": 0,
         "PulseDiv": 2,
         "RampDiv": 2,
@@ -11,7 +11,7 @@
     },
     "MFA_PP": {
         "AccMax": 1000,
-        "Cmax": 80,
+        "Cmax": 44,
         "Cstandby": 0,
         "PulseDiv": 5,
         "RampDiv": 5,
