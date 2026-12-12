@@ -15,7 +15,13 @@ from PyQt6.QtWidgets import QMessageBox
 from PyQt6 import QtCore
 import time
 import atexit
+import os
+import sys
 import jsonSettings
+import dummyRackTMCL
+
+#%% mode simulation sans rack : option --dummy ou variable d'environnement TMCL_DUMMY=1
+DUMMY='--dummy' in sys.argv or os.environ.get('TMCL_DUMMY')=='1'
 
 
 #%% connexion des ports (chaque moteur est identifié par son rack + son numéro d'axe (0-6) ;
@@ -55,7 +61,10 @@ def connectPort(port):
     """
     mys=serialPorts.get(port)
     if mys is None:
-        mys=serial.serial_for_url(port, do_not_open=True)
+        if DUMMY:
+            mys=dummyRackTMCL.DummyRack(port)
+        else:
+            mys=serial.serial_for_url(port, do_not_open=True)
         serialPorts[port]=mys
     try:
         mys.baudrate=9600
@@ -234,7 +243,7 @@ class MOTORTMCL():
             pos= int(out2[4]<<24) + int(out2[5]<<16) + int(out2[6]<<8) + int(out2[7])
         except:
             pos=0
-        if  pos> 0x80000000: pos = pos - 0xffffffff
+        if  pos>= 0x80000000: pos = pos - 0x100000000
         return int(pos)
 
     def getSupplyVoltage(self):
@@ -289,7 +298,7 @@ class MOTORTMCL():
         if pos >2000000000 or pos<-2000000000 :
             print ( "number of step to high")
         else :
-            if pos < 0: pos = pos+0xffffffff
+            if pos < 0: pos = pos+0x100000000
             value = Format(pos)
             out = sendCommand(cmd,Type,self.numMoteur,value,self.port)
 
@@ -301,7 +310,7 @@ class MOTORTMCL():
             print ("number of step to high")
         else :
             print (self.moteurname, "relative move of ",pos )
-            if pos < 0: pos = pos+0xffffffff
+            if pos < 0: pos = pos+0x100000000
             value = Format(pos)
             out = sendCommand(cmd,Type,self.numMoteur,value,self.port)
 
