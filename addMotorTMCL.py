@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QLabel, QLineEdit, QSpinBox, QComboBox, QPushButton, QMessageBox,
 )
+from PyQt6.QtGui import QIcon
 
 import qdarkstyle
 import jsonSettings
@@ -63,6 +64,7 @@ class ADDRACKDIALOG(QDialog):
         self.rack = rack
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
         self.setWindowTitle("Nouveau rack" if rack is None else f"Modifier {rack}")
+        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
         self.setMinimumWidth(380)
 
         mainLayout = QVBoxLayout()
@@ -143,6 +145,7 @@ class ADDMOTORWIDGET(QWidget):
         super(ADDMOTORWIDGET, self).__init__(parent)
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
         self.setWindowTitle("Ajouter un moteur TMCL")
+        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
         self.setMinimumWidth(420)
 
         p = pathlib.Path(__file__)
@@ -285,6 +288,7 @@ class ADDMOTORWIDGET(QWidget):
 
 if __name__ == '__main__':
     appli = QApplication(sys.argv)
+    appli.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png'))) # pour les messages
     w = ADDMOTORWIDGET()
     w.show()
     appli.exec()

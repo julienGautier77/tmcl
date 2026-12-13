@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Appli d'un rack TMCL : un bouton par axe, avec le nom du moteur. Un clic ouvre la
-fenêtre de commande du moteur (ONEMOTORGUI).
+Appli d'un rack TMCL : une carte par axe, avec le nom du moteur. Un clic ouvre la
+fenêtre de commande du moteur (ONEMOTORGUI) ; la carte reste verte tant qu'elle est ouverte.
 
     python rackTMCL.py rack1
     python rackTMCL.py rack1 --dummy      (sans matériel)
@@ -17,16 +17,99 @@ import sys
 import pathlib
 
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QGridLayout, QLabel, QPushButton, QMessageBox, QInputDialog,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QMessageBox,
+    QInputDialog, QSizePolicy,
 )
-from PyQt6.QtGui import QIcon
-from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtCore import Qt, QEvent
 
 import qdarkstyle
 import moteurTMCL
 from oneMotorTMCLGui import ONEMOTORGUI
 
 NB_AXES = 6
+LOGO = str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')
+
+# ajouté à qdarkstyle ; #a3c62c = vert du logo LOA
+STYLE = """
+#rack { background-color: #14181d; }
+#rack QLabel { background: transparent; border: none; padding: 0px; }
+#rack #logo { background-color: white; border-radius: 10px; padding: 4px; }
+#title { color: #f2f5f7; font-size: 20pt; font-weight: bold; }
+#info { color: #8f9ba7; font-size: 10pt; }
+#mode { color: #a3c62c; font-size: 10pt; font-weight: bold; }
+#mode[dummy="true"] { color: #ffb347; }
+
+#card { background-color: #1f262e; border: 1px solid #303a45; border-radius: 12px; padding: 0px; }
+#card:focus { border-color: #66747f; }
+#card:hover { background-color: #28313b; border-color: #a3c62c; }
+#card:pressed { background-color: #171c22; }
+#card[open="true"] { background-color: #26301f; border: 1px solid #a3c62c; }
+#card:disabled { background-color: transparent; border: 1px dashed #303a45; }
+
+#cardAxis { color: #8f9ba7; font-size: 9pt; font-weight: bold; }
+#cardName { color: #f2f5f7; font-size: 16pt; font-weight: bold; }
+#cardName:disabled { color: #6b7681; font-size: 12pt; font-weight: normal; }
+#cardState { color: #8f9ba7; font-size: 10pt; }
+#cardState[open="true"] { color: #a3c62c; }
+"""
+
+
+def setFlag(widget, name, value):
+    """Change une propriété utilisée par STYLE et redessine le widget"""
+    widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+class MOTORCARD(QPushButton):
+    """Bouton d'un axe : numéro, nom du moteur et état de sa fenêtre. name = None si non configuré"""
+
+    def __init__(self, axis, name, parent=None):
+        super(MOTORCARD, self).__init__(parent)
+        self.setObjectName("card")
+        self.setMinimumSize(190, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        self.axisLabel, self.nameLabel, self.stateLabel = QLabel(f"AXE {axis}"), QLabel(), QLabel()
+        for label, objectName in ((self.axisLabel, "cardAxis"), (self.nameLabel, "cardName"), (self.stateLabel, "cardState")):
+            label.setObjectName(objectName)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout.addWidget(self.axisLabel)
+        layout.addStretch()
+        layout.addWidget(self.nameLabel)
+        layout.addStretch()
+        layout.addWidget(self.stateLabel)
+        self.nameLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # voir showName
+
+        self.setEnabled(name is not None)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if name is not None else Qt.CursorShape.ArrowCursor)
+        self.setName("Non configuré" if name is None else str(name))
+        if name is not None:
+            self.setOpen(False)
+
+    def setName(self, name):
+        self.name = name
+        self.setToolTip(name)
+        self.setAccessibleName(f"{self.axisLabel.text()} {name}")
+        self.showName()
+
+    def showName(self):
+        """Coupe un nom trop long pour la carte (nom complet dans l'info-bulle)"""
+        self.nameLabel.setText(self.nameLabel.fontMetrics().elidedText(
+            self.name, Qt.TextElideMode.ElideRight, self.nameLabel.width()))
+
+    def setOpen(self, isOpen):
+        self.stateLabel.setText("● Ouvert" if isOpen else "Ouvrir")
+        setFlag(self, "open", isOpen)
+        setFlag(self.stateLabel, "open", isOpen)
+
+    def resizeEvent(self, event):
+        super(MOTORCARD, self).resizeEvent(event)
+        self.layout().activate()
+        self.showName()
 
 
 class RACKGUI(QWidget):
@@ -39,38 +122,73 @@ class RACKGUI(QWidget):
         self.rack = rack
         self.motorWindows = {}  # axe -> ONEMOTORGUI
 
-        self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
-        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
+        self.setObjectName("rack")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6') + STYLE)
+        self.setWindowIcon(QIcon(LOGO))
         self.setWindowTitle(rack + (' (DUMMY)' if moteurTMCL.DUMMY else ''))
         self.setup()
 
     def setup(self):
         mainLayout = QVBoxLayout()
-        title = QLabel(self.windowTitle())
-        title.setStyleSheet("font: bold 20pt; color: yellow")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mainLayout.addWidget(title)
-        address = QLabel(f"{moteurTMCL.getRackAddress(self.rack)}   -   config : {moteurTMCL.confTMCL.source(self.rack)}")
-        address.setStyleSheet("color: #888")
-        address.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mainLayout.addWidget(address)
+        mainLayout.setContentsMargins(24, 20, 24, 24)
+        mainLayout.setSpacing(20)
+
+        address = str(moteurTMCL.getRackAddress(self.rack))
+        if moteurTMCL.DUMMY:
+            mode, info = "SIMULATION", "aucun vrai moteur ne bouge"
+        elif address.startswith('socket://'):
+            mode, info = "RÉSEAU", address.removeprefix('socket://')
+        else:
+            mode, info = "USB", address
+        header = QHBoxLayout()
+        header.setSpacing(16)
+        logo = QLabel()
+        logo.setObjectName("logo")
+        logo.setPixmap(QPixmap(LOGO).scaledToHeight(56, Qt.TransformationMode.SmoothTransformation))
+        header.addWidget(logo)
+        titleLayout = QVBoxLayout()
+        titleLayout.setSpacing(2)
+        title = QLabel(self.rack)
+        title.setObjectName("title")
+        titleLayout.addWidget(title)
+        infoLayout = QHBoxLayout()
+        infoLayout.setSpacing(10)
+        modeLabel = QLabel(mode)
+        modeLabel.setObjectName("mode")
+        modeLabel.setProperty("dummy", moteurTMCL.DUMMY)
+        infoLayout.addWidget(modeLabel)
+        infoLabel = QLabel(f"{info}   ·   configuration : {moteurTMCL.confTMCL.source(self.rack)}")
+        infoLabel.setObjectName("info")
+        infoLayout.addWidget(infoLabel)
+        infoLayout.addStretch()
+        titleLayout.addLayout(infoLayout)
+        header.addLayout(titleLayout, 1)
+        mainLayout.addLayout(header)
 
         grid = QGridLayout()
+        grid.setSpacing(14)
         self.buttons = []
         for axis in range(NB_AXES):
-            name = moteurTMCL.confTMCL.value(f"{self.rack}_axe{axis}/Name")
-            button = QPushButton(f"axe{axis}\nnon configuré" if name is None else str(name))
-            button.setToolTip(f"{self.rack} axe{axis}")
-            button.setMinimumSize(150, 70)
-            button.setStyleSheet("font: bold 13pt" if name is not None else "color: #777")
-            button.setEnabled(name is not None)
-            button.clicked.connect(lambda checked, axis=axis: self.openMotor(axis))
-            grid.addWidget(button, axis // 3, axis % 3)
-            self.buttons.append(button)
-        mainLayout.addLayout(grid)
+            card = MOTORCARD(axis, moteurTMCL.confTMCL.value(f"{self.rack}_axe{axis}/Name"))
+            card.clicked.connect(lambda checked, axis=axis: self.openMotor(axis))
+            grid.addWidget(card, axis // 3, axis % 3)
+            self.buttons.append(card)
+        mainLayout.addLayout(grid, 1)
         if not any(button.isEnabled() for button in self.buttons):
-            mainLayout.addWidget(QLabel("Aucun axe configuré : voir rackConfigTMCL.py"))
+            empty = QLabel("Aucun axe configuré : voir rackConfigTMCL.py")
+            empty.setObjectName("info")
+            mainLayout.addWidget(empty)
         self.setLayout(mainLayout)
+
+    def eventFilter(self, watched, event):
+        """Fenêtre d'un moteur fermée : met à jour sa carte"""
+        if event.type() == QEvent.Type.Hide:
+            for axis, window in self.motorWindows.items():
+                if window is watched:
+                    self.buttons[axis].setName(window.name[0])  # a pu être renommé
+                    self.buttons[axis].setOpen(window.isWinOpen)
+        return super(RACKGUI, self).eventFilter(watched, event)
 
     def openMotor(self, axis):
         """
@@ -87,10 +205,12 @@ class RACKGUI(QWidget):
             window = ONEMOTORGUI(mot=f"axe{axis}", rack=self.rack, nomWin=self.rack,
                                  showRef=False, unit=1, jogValue=1)
             self.motorWindows[axis] = window
-            self.buttons[axis].setText(window.name[0])
+            self.buttons[axis].setName(window.name[0])
+            window.installEventFilter(self)
             window.show()
             window.startThread2()
             window.isWinOpen = True
+            self.buttons[axis].setOpen(True)
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'ouvrir axe{axis} du {self.rack} :\n{e}")
 
@@ -147,6 +267,7 @@ def checkRack(rack):
 
 def runRack(rack):
     appli = QApplication(sys.argv)
+    appli.setWindowIcon(QIcon(LOGO)) # pour les messages
     if not checkRack(rack):
         return
     try:

@@ -459,6 +459,7 @@ class RACKCONFIGWIDGET(QWidget):
 
 if __name__ == '__main__':
     appli = QApplication(sys.argv)
+    appli.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png'))) # pour les messages
     w = RACKCONFIGWIDGET()
     w.show()
     appli.exec()

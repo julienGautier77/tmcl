@@ -503,6 +503,7 @@ class PositionThread(QtCore.QThread):
 
 if __name__ == '__main__':
     appli = QApplication(sys.argv)
+    appli.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png'))) # pour les messages
     mot5 = TILTMOTORGUI(rack='rack1', axisLat='axe0', axisVert='axe5', nomWin='Tilt Turning Haut', nomTilt='tilt TB', background='')
     mot5.show()
     mot5.startThread2()

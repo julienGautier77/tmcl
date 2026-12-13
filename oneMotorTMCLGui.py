@@ -822,6 +822,7 @@ class LogWindow(QDialog):
     def __init__(self, parent=None):
         super(LogWindow, self).__init__(parent)
         self.setWindowTitle("📋 Historique des Actions")
+        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
         self.setMinimumWidth(600)
         self.setMinimumHeight(400)
@@ -942,6 +943,7 @@ class ConfigMotorWidget(QWidget):
 
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
         self.setWindowTitle(f"Configuration Moteur - {self.parent.name[0]}")
+        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
         self.setMinimumWidth(450)
 
         self.paramsWidget = MotorParamsWidget(parent=self.parent)
@@ -1170,6 +1172,7 @@ class MotorParamsWidget(QWidget):
 
         self.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
         self.setWindowTitle(f"Paramètres Moteur - {self.parent.name[0]}")
+        self.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png')))
         self.setMinimumWidth(400)
 
         presetsPath=self.parent.configPath+'motorPresetsTMCL.json'
@@ -1538,6 +1541,7 @@ class MotorParamsWidget(QWidget):
 if __name__ =='__main__':
     
     appli=QApplication(sys.argv)
+    appli.setWindowIcon(QIcon(str(pathlib.Path(__file__).parent / 'icons' / 'LOA.png'))) # pour les messages
     
         
     mot5=ONEMOTORGUI( mot='axe5',rack='rack1',showRef=False,unit=1,jogValue=1)
