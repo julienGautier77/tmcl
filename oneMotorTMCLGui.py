@@ -564,15 +564,8 @@ class ONEMOTORGUI(QWidget) :
             return # "ALIM OFF" reste affiché tant que l'alim n'est pas revenue
 
         self.enPosition.setStyleSheet("font: bold 15pt")
-        positionConnue=0 #
-        precis=5
-        for nbRefInt in range(1,7):
-            nbRef=str(nbRefInt)
-            if float(self.conf[0].value(self.motor[0]+"/ref"+nbRef+"Pos"))-precis<b< float(self.conf[0].value(self.motor[0]+"/ref"+nbRef+"Pos"))+precis:
-                self.enPosition.setText(str(self.conf[0].value(self.motor[0]+"/ref"+nbRef+"Name")))
-                positionConnue=1
-        if positionConnue==0:
-            self.enPosition.setText('?' )
+        ref=moteurTMCL.refName(self.conf[0].group(self.motor[0]) or {},b)
+        self.enPosition.setText('?' if ref is None else ref)
 
     def showLost(self):
         '''

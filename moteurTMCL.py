@@ -327,6 +327,21 @@ def iniTot():
 
 # iniTot() # initialisation de tous les moteurs
 
+def refName(values, position):
+    """
+    Nom de la référence où se trouve le moteur (à 5 micropas près), None s'il n'est sur aucune
+    values : configuration de l'axe (ref1Name, ref1Pos...) ; position en micropas
+    """
+    found=None
+    for i in range(1,7):
+        name=str(values.get(f'ref{i}Name',''))
+        target=float(values.get(f'ref{i}Pos',0))
+        if name==f'ref{i}' and target==0:
+            continue # jamais réglée : sinon tout moteur à 0 serait sur 'ref6'
+        if abs(position-target)<5:
+            found=name
+    return found
+
 #%% class TMCL motor
 class MOTORTMCL():
 

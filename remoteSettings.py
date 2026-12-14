@@ -59,15 +59,19 @@ class RemoteSettings(JsonSettings):
             raise OSError(f"Raspberry Pi {self.host} : {e}") from e
         return {f"{self.rack}_{axis}": {**values, "rack": self.rack} for axis, values in axes.items()}
 
-    def uncertainPosition(self, axis):
+    def positions(self):
         """
-        True si le courant a été coupé pendant un mouvement de 'axe0'... : position approximative
+        Positions suivies par le serveur : {'axe0': {'position': micropas, 'moving': ..., 'uncertain': ...}, ...}
+        None si le serveur est plus ancien, sans /positions. OSError s'il ne répond pas.
+        uncertain : courant coupé pendant un mouvement, position approximative
         """
         try:
             with opener.open(self.filename.replace('/config', '/positions'), timeout=TIMEOUT) as answer:
-                return bool(json.load(answer)[axis]['uncertain'])
-        except (OSError, ValueError, KeyError):  # dont serveur plus ancien, sans /positions
-            return False
+                return json.load(answer)
+        except urllib.error.HTTPError:
+            return None
+        except ValueError as e:
+            raise OSError(f"Raspberry Pi {self.host} : {e}") from e
 
     def _read(self):
         return self._request()

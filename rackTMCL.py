@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 Appli d'un rack TMCL : une carte par axe, avec le nom du moteur. Un clic ouvre la
-fenêtre de commande du moteur (ONEMOTORGUI) ; la carte reste verte tant qu'elle est ouverte,
-et affiche comme elle le nom de la référence où se trouve le moteur.
+fenêtre de commande du moteur (ONEMOTORGUI) ; la carte reste verte tant qu'elle est ouverte.
+Elle affiche aussi le nom de la référence où se trouve le moteur, même fenêtre fermée.
 
     python rackTMCL.py rack1
     python rackTMCL.py rack1 --dummy      (sans matériel)
@@ -16,13 +16,14 @@ sur ce PC, ou de continuer en simulation.
 
 import sys
 import pathlib
+import time
 
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QMessageBox,
     QInputDialog, QSizePolicy,
 )
 from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtCore import Qt, QEvent
+from PyQt6.QtCore import Qt, QEvent, QThread, pyqtSignal
 
 import qdarkstyle
 import moteurTMCL
@@ -65,6 +66,78 @@ def setFlag(widget, name, value):
     widget.style().polish(widget)
 
 
+class REFTHREAD(QThread):
+    """
+    Cherche chaque seconde sur quelle référence sont les moteurs dont la fenêtre est fermée.
+    Les positions viennent du Raspberry Pi, qui les connaît déjà ; sinon (USB, simulation), de la carte.
+    """
+    REFS = pyqtSignal(dict)  # axe -> (texte, avertissement) ; rien pour un axe inconnu
+    CONFIG_PERIOD = 5  # s, entre deux lectures des références, modifiables par un autre PC
+
+    def __init__(self, rack, parent=None):
+        super(REFTHREAD, self).__init__(parent)
+        self.rack = rack
+        self.settings = moteurTMCL.openMotorConfig()  # à part : utilisée seulement dans ce thread
+        self.remote = None
+        self.configTime = None  # None : relire la configuration
+        self.opened = set()  # axes dont la fenêtre est ouverte, donc déjà suivis
+        self.last = {}  # axe -> position précédente, lue sur la carte
+        self.stop = False
+
+    def run(self):
+        error = None
+        while not self.stop:
+            try:
+                refs, error = self.read(), None
+            except (OSError, ValueError, TypeError, KeyError) as e:
+                if str(e) != error:  # une seule fois par coupure
+                    print('Références non lues :', e)
+                refs, error, self.configTime = {}, str(e), None
+            if not self.stop:
+                self.REFS.emit(refs)
+            for _ in range(20):  # 1 s, interrompue si on ferme la fenêtre
+                if not self.stop:
+                    self.msleep(50)
+
+    def read(self):
+        network = str(moteurTMCL.getRackAddress(self.rack)).startswith('socket://')
+        if self.configTime is None or time.monotonic() - self.configTime > self.CONFIG_PERIOD:
+            self.settings.reload()
+            self.remote = self.settings.remote(self.rack) if network else None
+            self.configTime = time.monotonic()
+        positions = None if self.remote is None else self.remote.positions()
+        refs = {}
+        for axis in range(NB_AXES):
+            values = self.settings.group(f"{self.rack}_axe{axis}")
+            if values is None or self.stop or axis in self.opened:
+                continue
+            state = self.readCard(axis) if positions is None else positions[f"axe{axis}"]
+            if state is None or state['moving']:
+                refs[axis] = ('', False)
+            elif state['uncertain']:
+                refs[axis] = ('⚠ position à vérifier', True)
+            else:
+                refs[axis] = (moteurTMCL.refName(values, state['position']) or '', False)
+        return refs
+
+    def readCard(self, axis):
+        """Position lue sur la carte, None si les moteurs ne sont pas alimentés (réponse fausse)"""
+        port = moteurTMCL.getRackAddress(self.rack)
+        def get(instruction, kind, motor):
+            reply = moteurTMCL.sendCommand(instruction, kind, motor, [0], port)
+            return int.from_bytes(reply[4:8], 'big', signed=True)
+        position = get(6, 1, axis)
+        if get(15, 8, 1) < 100:  # dixièmes de volt
+            return None
+        moving = position != self.last.get(axis, position)
+        self.last[axis] = position
+        return {'position': position, 'moving': moving, 'uncertain': False}
+
+    def stopThread(self):
+        self.stop = True
+        self.wait()
+
+
 class MOTORCARD(QPushButton):
     """Bouton d'un axe : numéro, nom du moteur, référence et état de sa fenêtre. name = None si non configuré"""
 
@@ -102,6 +175,8 @@ class MOTORCARD(QPushButton):
         self.showName()
 
     def setRef(self, ref, warning=False):
+        if ref == self.ref:
+            return
         self.ref = ref
         setFlag(self.refLabel, "warning", warning)
         self.showName()
@@ -140,6 +215,14 @@ class RACKGUI(QWidget):
         self.setWindowIcon(QIcon(LOGO))
         self.setWindowTitle(rack + (' (DUMMY)' if moteurTMCL.DUMMY else ''))
         self.setup()
+        self.refThread = REFTHREAD(rack, self)
+        self.refThread.REFS.connect(self.showRefs)
+
+    def showEvent(self, event):
+        super(RACKGUI, self).showEvent(event)
+        if not self.refThread.isRunning():
+            self.refThread.stop = False
+            self.refThread.start()
 
     def setup(self):
         mainLayout = QVBoxLayout()
@@ -201,8 +284,15 @@ class RACKGUI(QWidget):
                     self.buttons[axis].setName(window.name[0])  # a pu être renommé
                     self.buttons[axis].setOpen(window.isWinOpen)
                     if not window.isWinOpen:
-                        self.buttons[axis].setRef('')  # plus suivi : un autre PC peut le déplacer
+                        self.refThread.configTime = None  # références peut-être modifiées
+                        self.refThread.opened.discard(axis)
         return super(RACKGUI, self).eventFilter(watched, event)
+
+    def showRefs(self, refs):
+        """Moteurs dont la fenêtre est fermée"""
+        for axis, card in enumerate(self.buttons):
+            if axis not in self.refThread.opened:
+                card.setRef(*refs.get(axis, ('', False)))
 
     def showRef(self, axis, window, text):
         """Recopie sur la carte ce qu'affiche la fenêtre du moteur : référence, ALIM OFF, CONNEXION PERDUE"""
@@ -231,6 +321,7 @@ class RACKGUI(QWidget):
             window.startThread2()
             window.isWinOpen = True
             self.buttons[axis].setOpen(True)
+            self.refThread.opened.add(axis)
             self.showRef(axis, window, window.enPosition.text())
             self.checkPosition(axis)
         except Exception as e:
@@ -242,8 +333,13 @@ class RACKGUI(QWidget):
         """
         if not str(moteurTMCL.getRackAddress(self.rack)).startswith('socket://'):
             return  # carte en USB sur ce PC : le Raspberry Pi ne la suit pas
-        remote = moteurTMCL.confTMCL.remote(self.rack)
-        if remote is not None and remote.uncertainPosition(f"axe{axis}"):
+        try:
+            remote = moteurTMCL.confTMCL.remote(self.rack)
+            positions = None if remote is None else remote.positions()
+        except OSError as e:  # la fenêtre du moteur affiche déjà la coupure
+            print(e)
+            return
+        if positions is not None and positions[f"axe{axis}"]['uncertain']:
             QMessageBox.warning(self.motorWindows[axis], self.buttons[axis].name,
                                 "Le courant a été coupé pendant un mouvement de ce moteur.\n\n"
                                 "La position affichée est approximative : vérifiez-la avant tout déplacement absolu.\n"
@@ -253,6 +349,8 @@ class RACKGUI(QWidget):
         for window in self.motorWindows.values():
             if window.isWinOpen:
                 window.close()
+        self.hide()  # une lecture en cours peut durer quelques secondes si le réseau est coupé
+        self.refThread.stopThread()
         event.accept()
 
 
