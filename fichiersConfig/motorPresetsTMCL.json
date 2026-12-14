@@ -1,14 +1,4 @@
 {
-    "TRA": {
-        "AccMax": 2000,
-        "Cmax": 44,
-        "Cstandby": 0,
-        "PulseDiv": 2,
-        "RampDiv": 2,
-        "Vmax": 2000,
-        "stepResolution": 7,
-        "stepmotor": 1000.0
-    },
     "MFA_PP": {
         "AccMax": 1000,
         "Cmax": 44,
@@ -28,6 +18,16 @@
         "Vmax": 1000,
         "stepResolution": 8,
         "stepmotor": 1
+    },
+    "TRA": {
+        "AccMax": 1000,
+        "Cmax": 44,
+        "Cstandby": 0,
+        "PulseDiv": 2,
+        "RampDiv": 2,
+        "Vmax": 1000,
+        "stepResolution": 7,
+        "stepmotor": 1000.0
     },
     "UE31 rotation URMPP100": {
         "AccMax": 1500,
@@ -67,6 +67,6 @@
         "RampDiv": 3,
         "Vmax": 1000,
         "stepResolution": 6,
-        "stepmotor": 6.40
+        "stepmotor": 6.4
     }
 }

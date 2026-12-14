@@ -1,7 +1,7 @@
 {
     "rack1": {
-        "address": "socket://10.0.8.7:4000",
-        "description": "Raspberry Pi tmcl-rack1 (ser2net)"
+        "address": "socket://10.0.20.11:4000",
+        "description": "Raspberry Pi tmcl-rack1"
     },
     "rackLocal": {
         "address": "/dev/ttyS4",

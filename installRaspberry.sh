@@ -2,8 +2,8 @@
 # Installe (ou met à jour) le serveur d'un rack TMCL sur un Raspberry Pi.
 # Voir PROCEDURE_RASPBERRY.md. À lancer sur le Raspberry Pi, dans le dossier des fichiers copiés :
 #
-#   sudo bash installRaspberry.sh 10.0.20.11/24 10.0.20.254     adresse/masque, passerelle
-#   sudo bash installRaspberry.sh 10.0.20.11/24                 réseau sans passerelle
+#   sudo bash installRaspberry.sh 10.0.20.11/16 10.0.8.1        adresse/masque, passerelle
+#   sudo bash installRaspberry.sh 10.0.20.11/16                 réseau sans passerelle
 #   sudo bash installRaspberry.sh                               mise à jour, adresse inchangée
 #
 # La configuration des axes (/var/lib/tmcl/configRack.json) n'est jamais modifiée.
@@ -26,7 +26,7 @@ if [ -n "$ADDRESS" ]; then
 import ipaddress, sys
 try:
     if '/' not in sys.argv[1]:
-        raise ValueError("indiquer le masque, par exemple 10.0.20.11/24")
+        raise ValueError("indiquer le masque, par exemple 10.0.20.11/16")
     address = ipaddress.IPv4Interface(sys.argv[1])
     if address.network.prefixlen < 31 and address.ip in (address.network.network_address, address.network.broadcast_address):
         raise ValueError(f"{address.ip} est réservée dans le réseau {address.network}")

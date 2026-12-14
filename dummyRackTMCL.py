@@ -98,6 +98,10 @@ class DummyAxis():
             return self.target
         if param == 1:
             return toInt32(int(self.pos))
+        if param == 3: # vitesse actuelle
+            if self.positionMode:
+                return 0 if self.pos == self.target else self.params[4] if self.target > self.pos else -self.params[4]
+            return self.velocity
         if param == 8: # position atteinte
             return int(self.positionMode and self.pos == self.target)
         if param in (10, 11): # fins de course droit / gauche : jamais déclenchés
@@ -116,6 +120,7 @@ class DummyRack():
         self.timeout = 1
         self.is_open = False
         self.axes = [DummyAxis() for _ in range(NB_AXES)]
+        self.variables = {} # variables libres (banque 2), perdues quand la carte est éteinte
         self.reply = b''
         print('Rack TMCL simulé (DUMMY) à la place de', port)
 
@@ -153,6 +158,11 @@ class DummyRack():
             if (instrType, motor) == (8, 1): # tension d'alimentation
                 return OK, SUPPLY_VOLTAGE
             return WRONG_TYPE, 0
+
+        if instruction in (9, 10) and motor == 2: # SGP/GGP, "motor" est ici la banque
+            if instruction == 9:
+                self.variables[instrType] = value
+            return OK, self.variables.get(instrType, 0)
 
         if instruction not in (1, 2, 3, 4, 5, 6):
             return INVALID_COMMAND, 0

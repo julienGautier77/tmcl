@@ -211,8 +211,22 @@ class RACKGUI(QWidget):
             window.startThread2()
             window.isWinOpen = True
             self.buttons[axis].setOpen(True)
+            self.checkPosition(axis)
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'ouvrir axe{axis} du {self.rack} :\n{e}")
+
+    def checkPosition(self, axis):
+        """
+        Prévient si la position gardée par le Raspberry Pi est approximative
+        """
+        if not str(moteurTMCL.getRackAddress(self.rack)).startswith('socket://'):
+            return  # carte en USB sur ce PC : le Raspberry Pi ne la suit pas
+        remote = moteurTMCL.confTMCL.remote(self.rack)
+        if remote is not None and remote.uncertainPosition(f"axe{axis}"):
+            QMessageBox.warning(self.motorWindows[axis], self.buttons[axis].name,
+                                "Le courant a été coupé pendant un mouvement de ce moteur.\n\n"
+                                "La position affichée est approximative : vérifiez-la avant tout déplacement absolu.\n"
+                                "Cet avertissement disparaît après une remise à zéro (bouton Zero).")
 
     def closeEvent(self, event):
         for window in self.motorWindows.values():
