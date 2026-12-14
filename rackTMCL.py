@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 Appli d'un rack TMCL : une carte par axe, avec le nom du moteur. Un clic ouvre la
-fenêtre de commande du moteur (ONEMOTORGUI) ; la carte reste verte tant qu'elle est ouverte.
+fenêtre de commande du moteur (ONEMOTORGUI) ; la carte reste verte tant qu'elle est ouverte,
+et affiche comme elle le nom de la référence où se trouve le moteur.
 
     python rackTMCL.py rack1
     python rackTMCL.py rack1 --dummy      (sans matériel)
@@ -50,6 +51,8 @@ STYLE = """
 #cardAxis { color: #8f9ba7; font-size: 9pt; font-weight: bold; }
 #cardName { color: #f2f5f7; font-size: 16pt; font-weight: bold; }
 #cardName:disabled { color: #6b7681; font-size: 12pt; font-weight: normal; }
+#cardRef { color: #ffd75e; font-size: 11pt; font-weight: bold; }
+#cardRef[warning="true"] { color: #ff6b5e; }
 #cardState { color: #8f9ba7; font-size: 10pt; }
 #cardState[open="true"] { color: #a3c62c; }
 """
@@ -63,26 +66,30 @@ def setFlag(widget, name, value):
 
 
 class MOTORCARD(QPushButton):
-    """Bouton d'un axe : numéro, nom du moteur et état de sa fenêtre. name = None si non configuré"""
+    """Bouton d'un axe : numéro, nom du moteur, référence et état de sa fenêtre. name = None si non configuré"""
 
     def __init__(self, axis, name, parent=None):
         super(MOTORCARD, self).__init__(parent)
         self.setObjectName("card")
-        self.setMinimumSize(190, 120)
+        self.setMinimumSize(190, 140)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
-        self.axisLabel, self.nameLabel, self.stateLabel = QLabel(f"AXE {axis}"), QLabel(), QLabel()
-        for label, objectName in ((self.axisLabel, "cardAxis"), (self.nameLabel, "cardName"), (self.stateLabel, "cardState")):
+        self.axisLabel, self.nameLabel, self.refLabel, self.stateLabel = QLabel(f"AXE {axis}"), QLabel(), QLabel(), QLabel()
+        for label, objectName in ((self.axisLabel, "cardAxis"), (self.nameLabel, "cardName"),
+                                  (self.refLabel, "cardRef"), (self.stateLabel, "cardState")):
             label.setObjectName(objectName)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         layout.addWidget(self.axisLabel)
         layout.addStretch()
         layout.addWidget(self.nameLabel)
+        layout.addWidget(self.refLabel)
         layout.addStretch()
         layout.addWidget(self.stateLabel)
-        self.nameLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # voir showName
+        for label in (self.nameLabel, self.refLabel):
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # voir showName
+        self.ref = ''
 
         self.setEnabled(name is not None)
         self.setCursor(Qt.CursorShape.PointingHandCursor if name is not None else Qt.CursorShape.ArrowCursor)
@@ -92,14 +99,19 @@ class MOTORCARD(QPushButton):
 
     def setName(self, name):
         self.name = name
-        self.setToolTip(name)
-        self.setAccessibleName(f"{self.axisLabel.text()} {name}")
+        self.showName()
+
+    def setRef(self, ref, warning=False):
+        self.ref = ref
+        setFlag(self.refLabel, "warning", warning)
         self.showName()
 
     def showName(self):
-        """Coupe un nom trop long pour la carte (nom complet dans l'info-bulle)"""
-        self.nameLabel.setText(self.nameLabel.fontMetrics().elidedText(
-            self.name, Qt.TextElideMode.ElideRight, self.nameLabel.width()))
+        """Coupe les noms trop longs pour la carte (noms complets dans l'info-bulle)"""
+        for label, text in ((self.nameLabel, self.name), (self.refLabel, self.ref)):
+            label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, label.width()))
+        self.setToolTip(f"{self.name}\n{self.ref}".strip())
+        self.setAccessibleName(f"{self.axisLabel.text()} {self.name} {self.ref}".strip())
 
     def setOpen(self, isOpen):
         self.stateLabel.setText("● Ouvert" if isOpen else "Ouvrir")
@@ -188,7 +200,14 @@ class RACKGUI(QWidget):
                 if window is watched:
                     self.buttons[axis].setName(window.name[0])  # a pu être renommé
                     self.buttons[axis].setOpen(window.isWinOpen)
+                    if not window.isWinOpen:
+                        self.buttons[axis].setRef('')  # plus suivi : un autre PC peut le déplacer
         return super(RACKGUI, self).eventFilter(watched, event)
+
+    def showRef(self, axis, window, text):
+        """Recopie sur la carte ce qu'affiche la fenêtre du moteur : référence, ALIM OFF, CONNEXION PERDUE"""
+        if window is self.motorWindows.get(axis) and window.isWinOpen:
+            self.buttons[axis].setRef('' if text == '?' else text, window.alimOff or window.connectionLost)
 
     def openMotor(self, axis):
         """
@@ -207,10 +226,12 @@ class RACKGUI(QWidget):
             self.motorWindows[axis] = window
             self.buttons[axis].setName(window.name[0])
             window.installEventFilter(self)
+            window.enPosition.textChanged.connect(lambda text: self.showRef(axis, window, text))
             window.show()
             window.startThread2()
             window.isWinOpen = True
             self.buttons[axis].setOpen(True)
+            self.showRef(axis, window, window.enPosition.text())
             self.checkPosition(axis)
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'ouvrir axe{axis} du {self.rack} :\n{e}")

@@ -653,7 +653,11 @@ class ONEMOTORGUI(QWidget) :
         sender=QtCore.QObject.sender(self)
         nbRef=sender.objectName()[0] # nom du button ABSref1
         
-        vref=int(self.absRef[int(nbRef)-1].value())*self.unitChange
+        absButton=self.absRef[int(nbRef)-1]
+        saved=float(self.conf[0].value(self.motor[0]+"/ref"+nbRef+"Pos"))
+        if absButton.value()==round(saved/self.unitChange,absButton.decimals()):
+            return # case quittee sans rien changer : garder la valeur exacte, pas celle arrondie a l'affichage
+        vref=float(round(absButton.value()*self.unitChange))
         self.conf[0].setValue(self.motor[0]+"/ref"+nbRef+"Pos",vref) # on sauvegarde en step dans le fichier ini
         self.conf[0].sync()
 
